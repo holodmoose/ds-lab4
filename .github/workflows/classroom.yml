@@ -10,26 +10,38 @@ jobs:
   build:
     name: Autograding
     runs-on: ubuntu-latest
+    environment: env
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - uses: docker/setup-buildx-action@v2
-
-      # TODO build and run unit tests
+      
+      - name: Login to docker
+        run: docker login -u ${{ secrets.DOCKER_LOGIN }} -p ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Build images
         timeout-minutes: 10
-        run: docker compose build --push
+        run: ./build-dockers.sh
+          
+      - name: Deploy 
+        env:
+          FILE_SECRET: ${{ secrets.K8S_CONFIG }}
+        run: |
+          echo "$FILE_SECRET" | base64 --decode > ~/k8s_config.yaml
+          export KUBECONFIG=~/k8s_config.yaml
+          helm upgrade --install postgres oci://registry-1.docker.io/bitnamicharts/postgresql -f k8s/deploy/postgres/values.yaml --wait
+          helm repo add gruntwork https://helmcharts.gruntwork.io
+          helm repo update
+          helm upgrade --install flights-api gruntwork/k8s-service -f k8s/deploy/flights.yaml --wait
+          helm upgrade --install bonus-api gruntwork/k8s-service -f k8s/deploy/bonus.yaml --wait
+          helm upgrade --install tickets-api gruntwork/k8s-service -f k8s/deploy/tickets.yaml --wait
+          helm upgrade --install gateway gruntwork/k8s-service -f k8s/deploy/gateway.yaml --wait
 
-      # TODO deploy to k8s with liveness and readyness probes
-
-      - name: Wait before services are ready
-        run: kubectl wait -n test -l app.kubernetes.io/name=gateway pod --for=condition=Ready --timeout 3m
-      
-      # TODO setup parameters in classroom/autograding.json
-      
       - name: Autograding
-        uses: education/autograding@v1
-        continue-on-error: true
+        env:
+          FILE_SECRET: ${{ secrets.K8S_CONFIG }}
+        run: |
+          echo "$FILE_SECRET" | base64 --decode > ~/k8s_config.yaml
+          export KUBECONFIG=~/k8s_config.yaml
+          ./scripts/test-script.sh v1 bonus-api default
